@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { apiErrorStatus } from "@/services/api/request";
 import { fetchSessionState, type SessionAuthSource, type SessionUser } from "@/services/api/session";
 
 type SessionStore = {
@@ -9,6 +10,7 @@ type SessionStore = {
     user: SessionUser | null;
     hasSession: boolean;
     loaded: boolean;
+    revision: number;
     /**
      * 读取会话失败（网络/5xx）。此时 `loaded` 仍为 true（界面要退出 loading），
      * 但 `hasApiKey` 是「未知」而非「已知为假」——就绪判定必须据此 fail-open，
@@ -36,27 +38,33 @@ const initialState = {
 
 export const useSessionStore = create<SessionStore>()((set) => ({
     ...initialState,
+    revision: 0,
     reload: async () => {
         loadPromise = null;
-        await ensureSessionLoaded();
+        const pending = ensureSessionLoaded();
+        set((state) => ({ revision: state.revision + 1 }));
+        await pending;
     },
     clear: () => {
-        loadPromise = null;
-        set({ ...initialState, loaded: true });
+        loadPromise = Promise.resolve();
+        set((state) => ({ ...initialState, loaded: true, revision: state.revision + 1 }));
     },
 }));
 
-/** 单次读取会话，重复调用复用同一个请求；失败一律按无会话降级。 */
+/** 同一轮会话检查复用请求，并忽略已被刷新或登出取代的结果。 */
 export function ensureSessionLoaded(): Promise<void> {
     if (!loadPromise) {
-        loadPromise = fetchSessionState()
+        const pending = fetchSessionState()
             .then((session) => {
+                if (loadPromise !== pending) return;
                 useSessionStore.setState({ authSource: session.authSource, hasApiKey: session.hasApiKey, user: session.user, hasSession: session.authSource !== null || session.user !== null, loaded: true, loadFailed: false });
             })
-            .catch(() => {
-                // loaded 置真让界面退出 loading，但 loadFailed 标记「这些字段是未知的」。
-                useSessionStore.setState({ ...initialState, loaded: true, loadFailed: true });
+            .catch((error) => {
+                if (loadPromise !== pending) return;
+                if (apiErrorStatus(error) === 401) useSessionStore.setState({ ...initialState, loaded: true });
+                else useSessionStore.setState({ loaded: true, loadFailed: true });
             });
+        loadPromise = pending;
     }
     return loadPromise;
 }
@@ -68,5 +76,5 @@ export async function refreshSession(): Promise<void> {
 
 export function resetSessionStoreForTest() {
     loadPromise = null;
-    useSessionStore.setState(initialState);
+    useSessionStore.setState({ ...initialState, revision: 0 });
 }

@@ -1,5 +1,10 @@
 import axios from "axios";
 
+export function requireApiObject(data: unknown, error: string): Record<string, unknown> {
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error(error);
+    return data as Record<string, unknown>;
+}
+
 export type ApiParams = Record<string, string | string[] | number | number[] | undefined>;
 
 export function compactApiParams(params: ApiParams) {

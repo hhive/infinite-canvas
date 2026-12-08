@@ -4,6 +4,7 @@ import { Cpu, Search } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { modelOptionLabel, modelOptionName, selectableModelsByCapability, useConfigStore, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import { refreshSession } from "@/stores/use-session-store";
 
 type ModelPickerProps = {
     config: AiConfig;
@@ -30,6 +31,8 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     const options = useMemo(() => Array.from(new Set([...(config.channelMode === "local" && !capability ? [value] : []), ...selectableModelsByCapability(config, capability)].filter((model): model is string => Boolean(model)))), [capability, config, value]);
     const current = value || "";
     const mediaModels = useConfigStore((state) => (capability === "image" || capability === "video" || capability === "text" ? state.mediaModels[capability] : EMPTY_MEDIA_MODELS));
+    const mediaError = useConfigStore((state) => capability === "image" || capability === "video" ? state.mediaModelErrors[capability] : "");
+    const catalogError = config.channelMode === "local" && !config.apiKey.trim() && !config.channels.some((channel) => channel.apiKey.trim()) ? mediaError : "";
     const filteredOptions = useMemo(() => {
         const keyword = query.trim().toLocaleLowerCase();
         return keyword ? options.filter((model) => modelSearchText(config, mediaModels, model).includes(keyword)) : options;
@@ -43,7 +46,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
     };
 
     const setPickerOpen = (nextOpen: boolean) => {
-        if (nextOpen && !options.length && config.channelMode === "local" && !suppressMissingConfigPrompt) onMissingConfig?.();
+        if (nextOpen && !options.length && !catalogError && config.channelMode === "local" && !suppressMissingConfigPrompt) onMissingConfig?.();
         if (nextOpen) window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
         if (!nextOpen) {
             setQuery("");
@@ -97,6 +100,12 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
                 }
             }}
         >
+            {catalogError ? (
+                <div role="status" className="flex items-center justify-between gap-3 p-2 text-sm text-muted-foreground">
+                    <span>{catalogError}</span>
+                    <button type="button" className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent" onClick={() => void refreshSession()}>重试</button>
+                </div>
+            ) : null}
             {options.length ? (
                 <div className="mb-1 border-b border-border/70 p-1 pb-2">
                     <Input

@@ -1,6 +1,7 @@
-import { createBrowserRouter, Outlet } from "react-router-dom";
+import { createBrowserRouter, Outlet, type RouteObject } from "react-router-dom";
 
 import { AnalyticsTracker } from "@/components/layout/analytics-tracker";
+import { ClientRootInit } from "@/components/layout/client-root-init";
 import UserLayout from "@/layouts/user-layout";
 import AccountLayout from "@/pages/account/layout";
 import AccountOverviewPage from "@/pages/account";
@@ -21,7 +22,7 @@ import RegisterPage from "@/pages/register";
 import ModelsPage from "@/pages/models";
 import VideoPage from "@/pages/video";
 
-export const router = createBrowserRouter([
+const routes: RouteObject[] = [
     {
         element: (
             <UserLayout>
@@ -56,4 +57,6 @@ export const router = createBrowserRouter([
     { path: "/login", element: <LoginPage /> },
     { path: "/register", element: <RegisterPage /> },
     { path: "*", element: <NotFound /> },
-]);
+];
+
+export const router = createBrowserRouter([{ element: <ClientRootInit><Outlet /></ClientRootInit>, children: routes }]);

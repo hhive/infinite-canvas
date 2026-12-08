@@ -1,4 +1,5 @@
 import axios from "axios";
+import { requireApiObject } from "@/services/api/request";
 
 /**
  * media 会话接口（由 media_playground BFF 提供）。
@@ -55,7 +56,7 @@ export type PendingLogin = {
 
 export async function fetchSessionState(signal?: AbortSignal): Promise<SessionState> {
     const response = await axios.get<unknown>("/api/session/me", { withCredentials: true, signal });
-    return parseSessionState(response.data);
+    return parseSessionState(requireApiObject(response.data, "会话接口返回格式无效"));
 }
 
 /** 返回 null 表示登录完成；返回 PendingLogin 表示需要继续提交 TOTP 动态码。 */
@@ -70,7 +71,8 @@ export async function login(payload: LoginPayload): Promise<PendingLogin | null>
  * 因此请求体只带动态码。
  */
 export async function loginWithTotp(totpCode: string): Promise<void> {
-    await axios.post("/api/session/login/2fa", { totp_code: totpCode }, { withCredentials: true });
+    const { data } = await axios.post<unknown>("/api/session/login/2fa", { totp_code: totpCode }, { withCredentials: true });
+    requireApiObject(data, "登录接口返回格式无效");
 }
 
 export async function register(payload: RegisterPayload): Promise<PendingLogin | null> {
@@ -90,7 +92,8 @@ export async function sendVerifyCode(email: string, captcha: CaptchaPayload): Pr
 }
 
 export async function logout(): Promise<void> {
-    await axios.post("/api/logout", undefined, { withCredentials: true });
+    const { data } = await axios.post<unknown>("/api/logout", undefined, { withCredentials: true });
+    if (requireApiObject(data, "登出接口返回格式无效").ok !== true) throw new Error("登出未完成，请重试");
 }
 
 /**
@@ -118,7 +121,7 @@ export function parseSessionState(payload: unknown): SessionState {
 }
 
 function parsePendingLogin(payload: unknown): PendingLogin | null {
-    const body = unwrap(payload);
+    const body = unwrap(requireApiObject(payload, "登录接口返回格式无效"));
     if (body?.requires_2fa !== true) return null;
     return { emailMasked: text(body.user_email_masked) };
 }

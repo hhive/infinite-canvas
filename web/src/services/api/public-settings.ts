@@ -1,4 +1,5 @@
 import axios from "axios";
+import { requireApiObject } from "@/services/api/request";
 
 /**
  * 公开设置（GET /api/settings/public，匿名可达）。
@@ -22,7 +23,10 @@ export type PublicSettings = {
 
 export async function fetchPublicSettings(signal?: AbortSignal): Promise<PublicSettings> {
     const response = await axios.get<unknown>("/api/settings/public", { withCredentials: true, signal });
-    return parsePublicSettings(response.data);
+    const error = "公开设置接口返回格式无效";
+    const payload = requireApiObject(response.data, error);
+    if (("code" in payload && payload.code !== 0) || typeof unwrap(payload)?.registration_enabled !== "boolean") throw new Error(error);
+    return parsePublicSettings(payload);
 }
 
 export function parsePublicSettings(payload: unknown): PublicSettings {

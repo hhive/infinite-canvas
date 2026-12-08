@@ -3,7 +3,8 @@ import { Button, Spin } from "antd";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
-import { ensureSessionLoaded, useSessionStore } from "@/stores/use-session-store";
+import { AccountErrorState } from "@/pages/account/components/panel";
+import { ensureSessionLoaded, refreshSession, useSessionStore } from "@/stores/use-session-store";
 
 /**
  * 只有密码登录建立的会话才视为用户中心可用会话。
@@ -24,6 +25,8 @@ export function useUserCenterSession() {
 
 export function AccountSessionGate({ children }: { children: ReactNode }) {
     const { loaded, authSource, ready } = useUserCenterSession();
+    const { t } = useTranslation();
+    const loadFailed = useSessionStore((state) => state.loadFailed);
 
     if (!loaded) {
         return (
@@ -33,6 +36,7 @@ export function AccountSessionGate({ children }: { children: ReactNode }) {
         );
     }
     if (ready) return <>{children}</>;
+    if (loadFailed) return <AccountErrorState error={t("account.sessionCheckFailed")} onRetry={() => void refreshSession()} />;
     return <AccountLoginGuide launch={authSource === "launch"} />;
 }
 

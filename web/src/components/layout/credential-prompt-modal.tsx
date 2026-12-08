@@ -3,30 +3,19 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useConfigStore } from "@/stores/use-config-store";
+import { refreshSession } from "@/stores/use-session-store";
 
-/**
- * 「用到 Key 却没有可用 Key」时的凭据提示。两种情形共用一套壳，只换文案与动作：
- *
- * - `login`：连账号都没有（匿名首访）。Key 只能由账号提供，所以引导登录 / 注册。
- * - `createKey`：有账号但还没绑定可用 API Key。这类用户点生成才会失败，应在入口就
- *   引导去用户中心创建 / 选择 Key。
- *
- * 与「配置与用户偏好」（渠道配置框）刻意区分：后者面向要自己接上游渠道的用户，
- * 上述两类用户拿到它既看不懂也走不通。
- *
- * 由 `useConfigStore.openConfigDialog(true)` 的分诊与生成页入口共同打开，
- * 与 `AppConfigModal` 一样挂在顶栏，保证任意路由都可用。
- */
 export function CredentialPromptModal() {
     const { t } = useTranslation();
     const navigate = useNavigate();
     const { pathname, search } = useLocation();
     const kind = useConfigStore((state) => state.credentialPrompt);
     const closeCredentialPrompt = useConfigStore((state) => state.closeCredentialPrompt);
+    const openCredentialPrompt = useConfigStore((state) => state.openCredentialPrompt);
     // 登录 / 去建 Key 之后回到当前页，避免用户被丢到别的页面。
     const redirectTo = encodeURIComponent(`${pathname}${search}`);
 
-    const isLogin = kind === "login";
+    const title = kind === "checking" ? "sessionChecking" : kind === "retry" ? "sessionCheckFailed" : kind === "login" ? "loginRequired" : "keyRequired";
     const close = () => closeCredentialPrompt();
     const go = (to: string) => {
         closeCredentialPrompt();
@@ -34,22 +23,26 @@ export function CredentialPromptModal() {
     };
 
     return (
-        <Modal open={kind !== null} onCancel={close} footer={null} width={420} title={t(isLogin ? "account.loginRequired" : "account.keyRequired")} destroyOnHidden>
-            <p className="text-sm text-stone-500 dark:text-stone-400">{t(isLogin ? "account.loginRequiredHint" : "account.keyRequiredHint")}</p>
+        <Modal open={kind !== null} onCancel={close} footer={null} width={420} title={t(`account.${title}`)} destroyOnHidden>
+            {kind === "login" || kind === "createKey" ? <p className="text-sm text-stone-500 dark:text-stone-400">{t(`account.${title}Hint`)}</p> : null}
             <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
                 <Button onClick={close}>{t("account.cancel")}</Button>
-                {isLogin ? (
+                {kind === "login" ? (
                     <>
                         <Button onClick={() => go(`/register?redirect=${redirectTo}`)}>{t("account.goRegister")}</Button>
                         <Button type="primary" onClick={() => go(`/login?redirect=${redirectTo}`)}>
                             {t("account.goLogin")}
                         </Button>
                     </>
-                ) : (
+                ) : kind === "createKey" ? (
                     <Button type="primary" onClick={() => go("/account/keys")}>
-                        {t("account.goCreateKey")}
+                        {t("account.manageKeys")}
                     </Button>
-                )}
+                ) : kind === "retry" ? (
+                    <Button type="primary" onClick={() => { openCredentialPrompt("checking"); void refreshSession(); }}>
+                        {t("account.retry")}
+                    </Button>
+                ) : null}
             </div>
         </Modal>
     );

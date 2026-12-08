@@ -1,132 +1,131 @@
 import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
 import { App } from "antd";
+import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 
 import { createModelChannel, modelOptionsFromChannels, normalizeChannelModels, resolveMissingKeyPrompt, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { fetchChannelModels, probeImageSession } from "@/services/api/image";
 import { fetchMediaModels, type MediaCapability } from "@/services/api/media-models";
+import { apiErrorStatus } from "@/services/api/request";
 import { readImageLaunchParams, resolveImageLaunchAuthentication } from "@/lib/image-launch-params";
-import { currentMediaModelRequestEpoch, ensureMediaAPIKeysLoaded, isMediaModelRequestEpochCurrent, useMediaAPIKeyStore } from "@/stores/use-media-api-key-store";
+import { currentMediaModelRequestEpoch, ensureMediaAPIKeysLoaded, useMediaAPIKeyStore } from "@/stores/use-media-api-key-store";
 import { ensureSessionLoaded, useSessionStore } from "@/stores/use-session-store";
 import { usePromptSourceScheduler } from "@/hooks/use-prompt-source-scheduler";
 
 export function ClientRootInit({ children }: { children: ReactNode }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
+    const { pathname } = useLocation();
+    const enabled = shouldInitializeClientRoot(pathname);
+    const promptOnEntry = shouldPromptOnEntry(pathname);
+    const sessionRevision = useSessionStore((state) => state.revision);
     const handledConfigParams = useRef(false);
-    const mediaRequest = useRef(0);
-    const updateConfig = useConfigStore((state) => state.updateConfig);
-    const config = useConfigStore((state) => state.config);
-    const importChannelCredentials = useConfigStore((state) => state.importChannelCredentials);
-    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const openCredentialPrompt = useConfigStore((state) => state.openCredentialPrompt);
-    const clearAPIKeys = useConfigStore((state) => state.clearAPIKeys);
-    const setCookieSessionReady = useConfigStore((state) => state.setCookieSessionReady);
-    const applyMediaModels = useConfigStore((state) => state.applyMediaModels);
-    const setMediaModelsError = useConfigStore((state) => state.setMediaModelsError);
-    const setMediaModelsLoading = useConfigStore((state) => state.setMediaModelsLoading);
+    const importedAtRevision = useRef<number | null>(null);
 
     usePromptSourceScheduler();
 
     useEffect(() => {
-        if (!shouldInitializeClientRoot(window.location.pathname)) return;
-        if (handledConfigParams.current) return;
-        const searchParams = new URLSearchParams(window.location.search);
-        const baseUrl = searchParams.get("baseUrl") || searchParams.get("baseurl");
-        const { apiKey, sub2apiLaunch, cleanUrl } = readImageLaunchParams(window.location);
-        handledConfigParams.current = true;
-        window.history.replaceState(null, "", cleanUrl);
-        if (baseUrl && !sub2apiLaunch) {
-            const result = importChannelCredentials({ baseUrl, apiKey });
-            openConfigDialog(false, "channels");
-            if (result.status === "created") message.success(t("config.importedChannelCreated", { name: result.channelName }));
-            else if (result.status === "updated") message.success(t("config.importedChannelUpdated", { name: result.channelName }));
-            else if (result.status === "missing-base-url") message.error(t("config.importedChannelBaseUrlRequired"));
-            else message.error(t("config.importedChannelBaseUrlInvalid"));
-            return;
+        if (!enabled) return;
+        const store = useConfigStore.getState();
+        if (!handledConfigParams.current) {
+            handledConfigParams.current = true;
+            const { apiKey, sub2apiLaunch, cleanUrl } = readImageLaunchParams(window.location);
+            const params = new URLSearchParams(window.location.search);
+            const baseUrl = params.get("baseUrl") || params.get("baseurl");
+            const authentication = resolveImageLaunchAuthentication({ apiKey, sub2apiLaunch }, store.config.channels[0]?.apiKey || "");
+            window.history.replaceState(window.history.state, "", cleanUrl);
+            if (baseUrl && !sub2apiLaunch) {
+                importedAtRevision.current = sessionRevision;
+                const result = store.importChannelCredentials({ baseUrl, apiKey });
+                store.openConfigDialog(false, "channels");
+                if (result.status === "created") message.success(t("config.importedChannelCreated", { name: result.channelName }));
+                else if (result.status === "updated") message.success(t("config.importedChannelUpdated", { name: result.channelName }));
+                else if (result.status === "missing-base-url") message.error(t("config.importedChannelBaseUrlRequired"));
+                else message.error(t("config.importedChannelBaseUrlInvalid"));
+            } else if (authentication.clearPersistedAPIKeys) {
+                store.clearAPIKeys();
+            } else if (apiKey) {
+                const [first, ...rest] = store.config.channels;
+                store.updateConfig("channels", [
+                    first ? { ...first, apiKey } : createModelChannel({ id: "default", name: t("config.channels.defaultName"), apiKey }),
+                    ...rest,
+                ]);
+                store.updateConfig("apiKey", apiKey);
+                message.success(t("config.importedDirectConfig"));
+            }
         }
-        const firstChannel = config.channels[0];
-        const authentication = resolveImageLaunchAuthentication({ apiKey, sub2apiLaunch }, firstChannel?.apiKey || "");
-        setCookieSessionReady(false);
-        if (authentication.clearPersistedAPIKeys) clearAPIKeys();
-        const authenticationKey = authentication.apiKey;
-        updateConfig(
-            "channels",
-            firstChannel
-                ? config.channels.map((channel, index) =>
-                      index === 0
-                          ? {
-                                ...channel,
-                                ...(sub2apiLaunch ? { apiKey: "" } : apiKey ? { apiKey } : {}),
-                            }
-                          : channel,
-                  )
-                : [createModelChannel({ id: "default", name: t("config.channels.defaultName"), apiKey: authenticationKey })],
-        );
-        if (apiKey && !sub2apiLaunch) updateConfig("apiKey", apiKey);
-        const channel = { ...(firstChannel || createModelChannel({ id: "default", name: t("config.channels.defaultName") })), apiKey: authenticationKey };
-        const requestId = ++mediaRequest.current;
-        const requestEpoch = currentMediaModelRequestEpoch();
-        void probeImageSession(authenticationKey)
-            .then(async (ready) => {
-                setCookieSessionReady(cookieSessionReadiness(ready, authenticationKey));
-                if (!ready) {
-                    // 只在「有凭据上下文却仍失败」时提示：显式给过的 Key 失效，或媒体会话已失效。
-                    // 无凭据的匿名访客不弹框（首访打扰）。ensureSessionLoaded 单次读取且结果被缓存，
-                    // 只在需要分诊的路径里 await。
-                    // 只有生成页才在入口自动提示；/config 是配置页本身，不弹。
-                    if (shouldPromptOnEntry(window.location.pathname)) {
-                        await ensureSessionLoaded().catch(() => undefined);
-                        const session = useSessionStore.getState();
-                        const kind = configPromptForProbeFailure(authenticationKey, session.authSource !== null, session.hasApiKey);
-                        if (kind === "config") openConfigDialog(false);
-                        else openCredentialPrompt(kind);
-                    }
-                    return;
+        if (importedAtRevision.current === sessionRevision) return;
+
+        const channel = useConfigStore.getState().config.channels[0];
+        const authenticationKey = channel?.apiKey || "";
+        const controller = new AbortController();
+        const current = () => !controller.signal.aborted && useSessionStore.getState().revision === sessionRevision;
+        store.setCookieSessionReady(false);
+        store.setCookieSessionCheck("checking");
+
+        void (async () => {
+            await ensureSessionLoaded();
+            if (!current()) return;
+            const session = useSessionStore.getState();
+            const requestEpoch = currentMediaModelRequestEpoch();
+            const currentModels = () => !controller.signal.aborted && shouldApplyChannelModels(sessionRevision, useSessionStore.getState().revision, requestEpoch, currentMediaModelRequestEpoch());
+            // 生成页切换 Key 时，由切换事务刷新模型并处理失败回退。
+            const switchOwnsModels = useMediaAPIKeyStore.getState().status === "switching";
+            const probe = probeImageSession(authenticationKey, controller.signal);
+            const refreshModels = switchOwnsModels ? [] : (["image", "video"] as MediaCapability[]).map(async (capability) => {
+                store.setMediaModelsLoading(capability);
+                try {
+                    const models = await fetchMediaModels(capability, authenticationKey, controller.signal);
+                    if (currentModels()) store.applyMediaModels(capability, models);
+                } catch (error) {
+                    if (!currentModels()) return;
+                    const status = apiErrorStatus(error);
+                    const authRejected = status === 401 || status === 403;
+                    store.setMediaModelsError(capability, authRejected ? "" : error instanceof Error ? error.message : t("account.loadFailed"), authRejected);
                 }
-                // 会话可用但没有绑定可用 Key（新建账号的典型状态）：点生成才会失败，入口就引导。
-                //
-                // 只在**一把 Key 都没有**时提示去创建：Key 必须有「有可用模型的分组」才可能被选中
-                // （未分组的 Key 模型数为 0），所以已有 Key 却仍不可用时再劝「去创建」只会让用户
-                // 原地打转。那种情况交给工作台自己的选择器提示与顶栏的用户中心入口。
-                if (!authenticationKey.trim() && shouldPromptOnEntry(window.location.pathname)) {
-                    await ensureSessionLoaded().catch(() => undefined);
-                    const session = useSessionStore.getState();
-                    if (session.authSource !== null && !session.hasApiKey) {
-                        await ensureMediaAPIKeysLoaded();
-                        if (useMediaAPIKeyStore.getState().status === "empty") openCredentialPrompt("createKey");
-                    }
-                }
-                return shouldRefreshChannelModels(authenticationKey) ? fetchChannelModels(channel) : undefined;
-            })
-            .then((models) => {
-                if (!models || !shouldApplyChannelModels(requestId, mediaRequest.current, requestEpoch, currentMediaModelRequestEpoch())) return;
-                useConfigStore.setState((state) => ({ config: mergeFetchedChannelModels(state.config, models) }));
-                if (apiKey) message.success(t("config.importedDirectConfig"));
-            })
-            .catch((error) => {
-                // 探测本身失败（5xx/超时等，非 401/403）时**无法判定**凭据是否可用。
-                // 此前这里什么都不写，cookieSessionReady 会停在默认 false → 就绪判定为假 →
-                // 点生成落进「有会话且有 Key」那一支 → 弹渠道配置框。而对「Key 来自登录账号」
-                // 的用户，渠道配置框不是他的补救路径。改为按会话模式放行，由 hasApiKey 决定；
-                // 真有问题由服务端在生成时给出真实错误。
-                setCookieSessionReady(cookieSessionReadiness(true, authenticationKey));
-                message.error(error instanceof Error ? error.message : "读取模型失败");
             });
-        for (const capability of ["image", "video"] as MediaCapability[]) {
-            setMediaModelsLoading(capability);
-            void fetchMediaModels(capability, authenticationKey)
-                .then((models) => {
-                    if (requestId === mediaRequest.current && isMediaModelRequestEpochCurrent(requestEpoch)) applyMediaModels(capability, models);
-                })
-                .catch((error) => {
-                    if (requestId !== mediaRequest.current || !isMediaModelRequestEpochCurrent(requestEpoch)) return;
-                    const status = typeof error === "object" && error && "response" in error ? Number((error as { response?: { status?: number } }).response?.status) : 0;
-                    setMediaModelsError(capability, error instanceof Error ? error.message : "读取媒体模型失败", status === 401);
-                });
-        }
-    }, [applyMediaModels, clearAPIKeys, config.channels, importChannelCredentials, message, openConfigDialog, openCredentialPrompt, setCookieSessionReady, setMediaModelsError, setMediaModelsLoading, t, updateConfig]);
+
+            const ready = await probe;
+            if (!current()) return;
+            if (session.loadFailed && !authenticationKey) throw new Error(t("account.sessionCheckFailed"));
+            store.setCookieSessionReady(cookieSessionReadiness(ready, authenticationKey));
+            if (ready && !authenticationKey) await Promise.all(refreshModels);
+            if (!current()) return;
+            store.setCookieSessionCheck("idle");
+
+            if (!ready && promptOnEntry) {
+                const kind = configPromptForProbeFailure(authenticationKey, session.authSource !== null, session.hasApiKey);
+                if (kind === "config") store.openConfigDialog(false);
+                else store.openCredentialPrompt(kind);
+                return;
+            }
+            const prompt = useConfigStore.getState().credentialPrompt;
+            if (prompt === "checking" || (ready && (prompt === "login" || prompt === "retry"))) store.closeCredentialPrompt();
+            if (ready && !authenticationKey && session.hasSession) {
+                await ensureMediaAPIKeysLoaded(true);
+                if (current() && promptOnEntry && !session.hasApiKey) {
+                    const keyStatus = useMediaAPIKeyStore.getState().status;
+                    if (keyStatus === "empty") store.openCredentialPrompt("createKey");
+                    if (keyStatus === "unavailable") {
+                        store.setCookieSessionCheck("error");
+                        store.openCredentialPrompt("retry");
+                    }
+                }
+            }
+            if (ready && channel && shouldRefreshChannelModels(authenticationKey)) {
+                const models = await fetchChannelModels(channel);
+                if (currentModels()) useConfigStore.setState((state) => ({ config: mergeFetchedChannelModels(state.config, models) }));
+            }
+        })().catch((error) => {
+            if (!current()) return;
+            store.setCookieSessionCheck("error");
+            if (promptOnEntry && !authenticationKey) store.openCredentialPrompt("retry");
+            else message.error(error instanceof Error ? error.message : t("account.sessionCheckFailed"));
+        });
+
+        return () => controller.abort();
+    }, [enabled, promptOnEntry, sessionRevision, message, t]);
 
     return <>{children}</>;
 }
@@ -173,10 +172,7 @@ export function shouldPromptOnEntry(pathname: string): boolean {
 /**
  * 探测失败时给哪一种提示。
  *
- * 探测失败（`/api/me` 返回 401/403，见 `probeImageSession`）说明「当前没有可用凭据」。
- * 具体给什么，交给 `resolveMissingKeyPrompt` 按凭据上下文分诊：
- *   - 手填过 Key 或存在媒体会话 → 渠道配置框（他们的补救路径是修 Key / 进用户中心）；
- *   - 两者都没有（典型是匿名首访）→ **登录提示**，因为 Key 只能由账号提供。
+ * `/api/me` 拒绝凭据时，按手填 Key、媒体会话及绑定 Key 的状态选择操作。
  */
 export function configPromptForProbeFailure(authenticationKey: string, hasSession: boolean, hasApiKey: boolean) {
     return resolveMissingKeyPrompt(authenticationKey.trim() !== "", hasSession, hasApiKey);

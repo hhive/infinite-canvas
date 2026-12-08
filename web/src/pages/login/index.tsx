@@ -6,11 +6,12 @@ import { useTranslation } from "react-i18next";
 
 import { AuthShell } from "@/components/auth/auth-shell";
 import { CaptchaField, type CaptchaHandle } from "@/components/auth/captcha-field";
+import { SessionConfirmation, useSessionConfirmation } from "@/components/auth/session-confirmation";
 import { usePublicSettings } from "@/hooks/use-public-settings";
 import { safeRedirect } from "@/lib/safe-redirect";
 import { apiErrorMessage } from "@/services/api/request";
 import { login as loginRequest, loginWithTotp, type PendingLogin } from "@/services/api/session";
-import { ensureSessionLoaded, refreshSession, useSessionStore } from "@/stores/use-session-store";
+import { ensureSessionLoaded, useSessionStore } from "@/stores/use-session-store";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -29,6 +30,11 @@ export default function LoginPage() {
     const captcha = useRef<CaptchaHandle | null>(null);
     const authSource = useSessionStore((state) => state.authSource);
     const sessionLoaded = useSessionStore((state) => state.loaded);
+    const loadFailed = useSessionStore((state) => state.loadFailed);
+    const confirmation = useSessionConfirmation(() => {
+        message.success(t("auth.loginSuccess"));
+        navigate(redirectTo, { replace: true });
+    });
 
     useEffect(() => {
         void ensureSessionLoaded();
@@ -36,14 +42,8 @@ export default function LoginPage() {
 
     // 已通过 media 账号登录时不再展示登录表单；launch 会话不在这里跳转，避免挡住另一条进入路径
     useEffect(() => {
-        if (sessionLoaded && authSource === "password") navigate(redirectTo, { replace: true });
-    }, [authSource, navigate, redirectTo, sessionLoaded]);
-
-    const finishLogin = async () => {
-        await refreshSession();
-        message.success(t("auth.loginSuccess"));
-        navigate(redirectTo, { replace: true });
-    };
+        if (confirmation.state === "idle" && sessionLoaded && !loadFailed && authSource === "password") navigate(redirectTo, { replace: true });
+    }, [authSource, confirmation.state, loadFailed, navigate, redirectTo, sessionLoaded]);
 
     const submit = async (event: FormEvent) => {
         event.preventDefault();
@@ -62,7 +62,8 @@ export default function LoginPage() {
                 setPending(result);
                 return;
             }
-            await finishLogin();
+            setPassword("");
+            await confirmation.confirm();
         } catch (error) {
             // 一次性凭据已随请求消耗，失败后必须重新验证
             captcha.current?.reset();
@@ -80,7 +81,9 @@ export default function LoginPage() {
         setSubmitting(true);
         try {
             await loginWithTotp(code);
-            await finishLogin();
+            setPending(null);
+            setTotpCode("");
+            await confirmation.confirm();
         } catch (error) {
             setTotpCode("");
             message.error(apiErrorMessage(error, t("auth.loginFailed"), t("common.networkError")));
@@ -88,6 +91,14 @@ export default function LoginPage() {
             setSubmitting(false);
         }
     };
+
+    if (confirmation.state !== "idle") {
+        return (
+            <AuthShell title={t("auth.loginTitle")} subtitle={t("auth.loginSubtitle")}>
+                <SessionConfirmation state={confirmation.state} onRetry={() => void confirmation.confirm()} backAction={<Button onClick={confirmation.reset}>{t("auth.totpBack")}</Button>} />
+            </AuthShell>
+        );
+    }
 
     if (pending) {
         return (

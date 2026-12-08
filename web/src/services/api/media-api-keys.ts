@@ -17,7 +17,8 @@ export type MediaAPIKey = {
 export async function fetchMediaAPIKeys(signal?: AbortSignal): Promise<MediaAPIKey[]> {
     const response = await axios.get<unknown>("/api/session/api-keys", { withCredentials: true, signal });
     const envelope = record(response.data);
-    const values = Array.isArray(envelope?.data) ? envelope.data : [];
+    if (!Array.isArray(envelope?.data)) throw new Error("API Key 列表接口返回格式无效");
+    const values = envelope.data;
     return values.flatMap((value) => {
         const item = record(value);
         const id = Number(item?.id);
@@ -36,7 +37,8 @@ export async function fetchMediaAPIKeys(signal?: AbortSignal): Promise<MediaAPIK
 }
 
 export async function switchMediaAPIKey(apiKeyId: number, signal?: AbortSignal) {
-    await axios.post("/api/session/api-key", { api_key_id: apiKeyId }, { withCredentials: true, signal });
+    const { data } = await axios.post<unknown>("/api/session/api-key", { api_key_id: apiKeyId }, { withCredentials: true, signal });
+    if (record(data)?.selected_api_key_id !== apiKeyId) throw new Error("服务端未确认切换 API Key，请重试");
 }
 
 /**

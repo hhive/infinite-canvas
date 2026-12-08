@@ -6,6 +6,7 @@ const { activate, select, state } = vi.hoisted(() => ({
     activate: vi.fn(),
     select: vi.fn(),
     state: {
+        hasSession: true,
         config: { apiKey: "", channels: [{ apiKey: "" }] },
         keys: [
             { id: 1, name: "绘图", maskedKey: "sk-****1234", groupName: "图片组", imageModelCount: 6, videoModelCount: 0, textModelCount: 0 },
@@ -18,6 +19,7 @@ const { activate, select, state } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/stores/use-config-store", () => ({ useConfigStore: (selector: (value: unknown) => unknown) => selector(state) }));
+vi.mock("@/stores/use-session-store", () => ({ useSessionStore: (selector: (value: unknown) => unknown) => selector(state) }));
 vi.mock("@/stores/use-media-api-key-store", () => ({
     useMediaAPIKeyStore: (selector: (value: unknown) => unknown) => selector({ ...state, activate, select }),
 }));
@@ -33,6 +35,7 @@ let root: Root;
 
 beforeEach(() => {
     vi.clearAllMocks();
+    state.hasSession = true;
     state.config = { apiKey: "", channels: [{ apiKey: "" }] };
     state.keys[0].imageModelCount = 6;
     state.keys[0].videoModelCount = 0;
@@ -56,6 +59,15 @@ function render(props: Partial<ComponentProps<typeof MediaAPIKeyPicker>> = {}) {
 }
 
 describe("MediaAPIKeyPicker", () => {
+    it("activates when the loaded session becomes available", () => {
+        state.hasSession = false;
+        render();
+        expect(activate).not.toHaveBeenCalled();
+
+        state.hasSession = true;
+        render();
+        expect(activate).toHaveBeenCalledWith("image", false, true);
+    });
     it("shows only masked identities and hides keys without the active capability", () => {
         render();
         expect(container.textContent).toContain("绘图 · 图片组 · sk-****1234 · 图片 6 / 视频 0");

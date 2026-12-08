@@ -28,6 +28,12 @@ describe("media session API keys", () => {
         await switchMediaAPIKey(12);
         expect(axios.post).toHaveBeenCalledWith("/api/session/api-key", { api_key_id: 12 }, { withCredentials: true, signal: undefined });
     });
+
+    it.each(["<!doctype html>", { selected_api_key_id: 7 }])("accepts a switch only when Media confirms the requested Key", async (data) => {
+        vi.mocked(axios.post).mockResolvedValueOnce({ data });
+
+        await expect(switchMediaAPIKey(12)).rejects.toThrow();
+    });
 });
 
 describe("mediaAPIKeyCapabilityCount", () => {

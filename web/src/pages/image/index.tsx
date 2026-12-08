@@ -69,6 +69,7 @@ type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => 
 const LOG_STORE_KEY = "infinite-canvas:image_generation_logs";
 const RESULT_ACTION_BUTTON_CLASS = "min-w-0 px-1.5 [&_.ant-btn-icon]:shrink-0 [&>span:last-child]:min-w-0 [&>span:last-child]:truncate";
 const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
+let loginDraft: { prompt: string; references: ReferenceImage[] } | null = null;
 
 export default function ImagePage() {
     const { message } = App.useApp();
@@ -81,8 +82,9 @@ export default function ImagePage() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const imageModels = useConfigStore((state) => state.mediaModels?.image ?? []);
     const addAsset = useAssetStore((state) => state.addAsset);
-    const [prompt, setPrompt] = useState("");
-    const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const [prompt, setPrompt] = useState(() => loginDraft?.prompt ?? "");
+    const [references, setReferences] = useState<ReferenceImage[]>(() => loginDraft?.references ?? []);
+    const draft = useRef({ prompt, references });
     const [results, setResults] = useState<GenerationResult[]>([]);
     const [logs, setLogs] = useState<GenerationLog[]>([]);
     const [running, setRunning] = useState(false);
@@ -112,10 +114,17 @@ export default function ImagePage() {
         return () => window.clearInterval(timer);
     }, [running, startedAt]);
 
+    useEffect(() => { draft.current = { prompt, references }; }, [prompt, references]);
+
     useEffect(() => {
+        loginDraft = null;
         void refreshLogs();
         void restoreRunningTasks();
         return () => {
+            const { pathname, search } = window.location;
+            if ((pathname === "/login" || pathname === "/register") && new URLSearchParams(search).get("redirect")?.split("?")[0] === "/image") {
+                loginDraft = draft.current;
+            }
             slotControllersRef.current.forEach((controller) => controller.abort());
             slotControllersRef.current.clear();
         };

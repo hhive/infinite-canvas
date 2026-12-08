@@ -115,15 +115,20 @@ describe("image task cancellation boundaries", () => {
 
 describe("image session readiness", () => {
     it("uses a bearer header when a manual key exists", async () => {
-        vi.mocked(axios.get).mockResolvedValue({ data: {} });
+        vi.mocked(axios.get).mockResolvedValue({ data: { user: { user_id: 42 } } });
         await expect(probeImageSession("sk-test")).resolves.toBe(true);
         expect(axios.get).toHaveBeenCalledWith("/api/me", { headers: { Authorization: "Bearer sk-test" }, withCredentials: true });
     });
 
     it("uses the cookie session when no key exists", async () => {
-        vi.mocked(axios.get).mockResolvedValue({ data: {} });
+        vi.mocked(axios.get).mockResolvedValue({ data: { user: { user_id: 42 } } });
         await expect(probeImageSession()).resolves.toBe(true);
         expect(axios.get).toHaveBeenCalledWith("/api/me", { headers: undefined, withCredentials: true });
+    });
+
+    it("does not accept an error object as an authenticated session", async () => {
+        vi.mocked(axios.get).mockResolvedValue({ data: { error: { message: "Gateway error" } } });
+        await expect(probeImageSession()).rejects.toThrow();
     });
 });
 

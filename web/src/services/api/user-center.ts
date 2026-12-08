@@ -1,4 +1,5 @@
 import axios, { type AxiosRequestConfig } from "axios";
+import { requireApiObject } from "@/services/api/request";
 
 /**
  * 用户中心接口。media 代理层做纯前缀重写：/api/user-center/<rest> → /api/v1/<rest>，
@@ -6,9 +7,6 @@ import axios, { type AxiosRequestConfig } from "axios";
  */
 
 const PREFIX = "/api/user-center";
-
-/** Sub2API 统一响应信封；代理层透传原始响应体。 */
-type Envelope<T> = { code: number; message: string; data: T };
 
 export type Paginated<T> = {
     items: T[];
@@ -224,11 +222,18 @@ export async function fetchRedeemHistory(page: number, pageSize: number, signal?
 }
 
 async function get<T>(path: string, config: AxiosRequestConfig = {}) {
-    const response = await axios.get<Envelope<T>>(`${PREFIX}${path}`, { withCredentials: true, ...config });
-    return response.data.data;
+    const response = await axios.get<unknown>(`${PREFIX}${path}`, { withCredentials: true, ...config });
+    return userCenterData<T>(response.data);
 }
 
 async function send<T>(method: "post" | "put" | "delete", path: string, config: AxiosRequestConfig = {}) {
-    const response = await axios.request<Envelope<T>>({ method, url: `${PREFIX}${path}`, withCredentials: true, ...config });
-    return response.data.data;
+    const response = await axios.request<unknown>({ method, url: `${PREFIX}${path}`, withCredentials: true, ...config });
+    return userCenterData<T>(response.data);
+}
+
+function userCenterData<T>(payload: unknown): T {
+    const error = "用户中心接口返回格式无效";
+    const envelope = requireApiObject(payload, error);
+    if (envelope.code !== 0 || !("data" in envelope)) throw new Error(error);
+    return envelope.data as T;
 }

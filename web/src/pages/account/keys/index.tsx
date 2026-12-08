@@ -54,8 +54,6 @@ function AccountKeys() {
             // 走与生成页选择器共用的绑定入口：它会在绑定后刷新会话状态，
             // 否则 hasApiKey 停在旧值，回工作台时刚启用的 Key 会被就绪判定误拦。
             await bindSessionAPIKey(key.id);
-            // 生成页按 Key 缓存模型目录，切换后必须让它们重新加载
-            resetMediaAPIKeyStore();
             await ensureMediaAPIKeysLoaded();
             message.success(t("account.keysUseSuccess"));
         } catch (error) {

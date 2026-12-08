@@ -10,6 +10,7 @@ import { dataUrlToBlob, imageToDataUrl } from "@/services/image-storage";
 import { normalizePluginImages, runModelPlugin } from "./model-plugin";
 import { imageSizePresets, inferMediaScale } from "@/lib/media-size";
 import type { ReferenceImage } from "@/types/image";
+import { requireApiObject } from "@/services/api/request";
 
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
@@ -134,9 +135,12 @@ export async function cancelImageTask(taskId: string, apiKey = "") {
     return response.data;
 }
 
-export async function probeImageSession(apiKey = "") {
+export async function probeImageSession(apiKey = "", signal?: AbortSignal) {
     try {
-        await axios.get("/api/me", { headers: sameOriginHeaders(apiKey), withCredentials: true });
+        const { data } = await axios.get<unknown>("/api/me", { headers: sameOriginHeaders(apiKey), withCredentials: true, ...(signal && { signal }) });
+        const formatError = "会话接口返回格式无效";
+        const user = requireApiObject(requireApiObject(data, formatError).user, formatError);
+        if (typeof user.user_id !== "number" || user.user_id <= 0) throw new Error(formatError);
         return true;
     } catch (error) {
         if (axios.isAxiosError(error) && (error.response?.status === 401 || error.response?.status === 403)) return false;

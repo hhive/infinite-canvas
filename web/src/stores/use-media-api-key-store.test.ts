@@ -133,6 +133,23 @@ describe("Media API Key session selection", () => {
         expect(refreshSession).toHaveBeenCalled();
     });
 
+    it("切换成功但文本目录读取失败时清除上一把 Key 的目录", async () => {
+        const previous = { id: "old-text", mediaType: "text" as const, model: "old-text", displayName: "Old text", providerName: "", apiMode: "", priceQuota: 0 };
+        useConfigStore.getState().applyMediaModels("text", [previous]);
+        fetchMediaModels.mockImplementation(async (capability: string) => {
+            if (capability === "text") throw new Error("文本目录暂不可用");
+            return [];
+        });
+
+        await useMediaAPIKeyStore.getState().select(30, "image");
+
+        const { config, mediaModels } = useConfigStore.getState();
+        expect(useMediaAPIKeyStore.getState().currentKeyId).toBe(30);
+        expect(mediaModels.text).toEqual([]);
+        expect(config.textModels).toEqual([]);
+        expect(config.textModel).toBe("default::old-text");
+    });
+
     it("绑定入口刷新会话状态，并在途时置 keySwitchInFlight", async () => {
         // 用户中心「设为当前」与生成页选择器共用这个入口（评审 F1）：漏刷会让刚启用 Key
         // 的用户回工作台时被就绪判定误拦，且只有整页刷新才恢复。

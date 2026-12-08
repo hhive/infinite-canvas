@@ -6,11 +6,11 @@ import { useTranslation } from "react-i18next";
 
 import { AuthShell } from "@/components/auth/auth-shell";
 import { CaptchaField, type CaptchaHandle } from "@/components/auth/captcha-field";
+import { SessionConfirmation, useSessionConfirmation } from "@/components/auth/session-confirmation";
 import { usePublicSettings } from "@/hooks/use-public-settings";
 import { safeRedirect } from "@/lib/safe-redirect";
 import { apiErrorMessage } from "@/services/api/request";
 import { register, sendVerifyCode, type CaptchaPayload } from "@/services/api/session";
-import { refreshSession } from "@/stores/use-session-store";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -31,6 +31,10 @@ export default function RegisterPage() {
     const [sendingCode, setSendingCode] = useState(false);
     const [countdown, setCountdown] = useState(0);
     const captcha = useRef<CaptchaHandle | null>(null);
+    const confirmation = useSessionConfirmation(() => {
+        message.success(t("auth.registerSuccess"));
+        navigate(redirectTo, { replace: true });
+    });
 
     useEffect(() => {
         if (countdown <= 0) return;
@@ -86,9 +90,9 @@ export default function RegisterPage() {
                 ...(settings?.invitationCodeEnabled ? { invitation_code: invitationCode.trim() } : {}),
                 ...proof,
             });
-            await refreshSession();
-            message.success(t("auth.registerSuccess"));
-            navigate(redirectTo, { replace: true });
+            setPassword("");
+            setConfirmPassword("");
+            await confirmation.confirm();
         } catch (error) {
             if (!verifyCodeUsed) captcha.current?.reset();
             message.error(apiErrorMessage(error, t("auth.registerFailed"), t("common.networkError")));
@@ -110,6 +114,10 @@ export default function RegisterPage() {
             {children}
         </AuthShell>
     );
+
+    if (confirmation.state !== "idle") {
+        return shell(<SessionConfirmation state={confirmation.state} onRetry={() => void confirmation.confirm()} backAction={<Link to={`/login?redirect=${encodeURIComponent(redirectTo)}`}><Button>{t("account.goLogin")}</Button></Link>} />);
+    }
 
     if (settingsError) {
         return shell(

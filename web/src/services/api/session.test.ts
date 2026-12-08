@@ -35,6 +35,12 @@ describe("fetchSessionState", () => {
 });
 
 describe("login", () => {
+    it("rejects HTML returned by a route fallback", async () => {
+        vi.mocked(axios.post).mockResolvedValueOnce({ data: "<!doctype html><html></html>" });
+
+        await expect(login({ email: "u@example.com", password: "secret" })).rejects.toThrow();
+    });
+
     it("returns null on a completed login so the caller refetches the session", async () => {
         vi.mocked(axios.post).mockResolvedValueOnce({ data: { auth_source: "password", user_id: 42 } });
 

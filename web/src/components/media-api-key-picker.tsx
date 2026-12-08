@@ -5,6 +5,7 @@ import { mediaAPIKeyCapabilityCount, type MediaAPIKey } from "@/services/api/med
 import type { MediaCapability } from "@/services/api/media-models";
 import { useConfigStore } from "@/stores/use-config-store";
 import { useMediaAPIKeyStore } from "@/stores/use-media-api-key-store";
+import { useSessionStore } from "@/stores/use-session-store";
 
 export function MediaAPIKeyPicker({ capability, taskActive, active = true, compact = false }: { capability: MediaCapability; taskActive: boolean; active?: boolean; compact?: boolean }) {
     const config = useConfigStore((state) => state.config);
@@ -14,11 +15,13 @@ export function MediaAPIKeyPicker({ capability, taskActive, active = true, compa
     const error = useMediaAPIKeyStore((state) => state.error);
     const activate = useMediaAPIKeyStore((state) => state.activate);
     const select = useMediaAPIKeyStore((state) => state.select);
+    const hasSession = useSessionStore((state) => state.hasSession);
+    const userId = useSessionStore((state) => state.user?.id);
     const manualAPIKey = Boolean(config.apiKey.trim() || config.channels.some((channel) => channel.apiKey.trim()));
 
     useEffect(() => {
-        if (!manualAPIKey) void activate(capability, taskActive, active);
-    }, [activate, active, capability, manualAPIKey, taskActive]);
+        if (hasSession && !manualAPIKey) void activate(capability, taskActive, active);
+    }, [activate, active, capability, hasSession, manualAPIKey, taskActive, userId]);
 
     if (manualAPIKey || status === "idle" || status === "loading" || status === "unavailable") return null;
     const switching = status === "switching";

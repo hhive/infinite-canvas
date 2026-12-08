@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { fetchMediaAPIKeys, mediaAPIKeyCapabilityCount, switchMediaAPIKey, type MediaAPIKey } from "@/services/api/media-api-keys";
 import { fetchMediaModels, type MediaCapability, type MediaModel } from "@/services/api/media-models";
 import { useConfigStore } from "@/stores/use-config-store";
-import { refreshSession } from "@/stores/use-session-store";
+import { refreshSession, useSessionStore } from "@/stores/use-session-store";
 
 type MediaAPIKeyStore = {
     keys: MediaAPIKey[];
@@ -25,6 +25,7 @@ const initialState = {
 
 let loadPromise: Promise<void> | null = null;
 let requestSequence = 0;
+let storeRevision = 0;
 let mediaModelRequestEpoch = 0;
 let switchController: AbortController | null = null;
 let switchMutationQueue: Promise<void> = Promise.resolve();
@@ -85,14 +86,31 @@ export const useMediaAPIKeyStore = create<MediaAPIKeyStore>()((set, get) => ({
  * 绑定在途时把 `keySwitchInFlight` 推给 config store，让就绪判定在这个窗口 fail-open，
  * 免得刚进工作台就点生成的用户吃一次假提示。
  */
-export async function bindSessionAPIKey(apiKeyId: number): Promise<void> {
-    useConfigStore.setState({ keySwitchInFlight: true });
-    try {
-        await switchMediaAPIKey(apiKeyId);
-        await refreshSession();
-    } finally {
-        useConfigStore.setState({ keySwitchInFlight: false });
-    }
+export function bindSessionAPIKey(apiKeyId: number, transaction?: { canBind?: () => boolean }): Promise<void> {
+    const revision = storeRevision;
+    const session = useSessionStore.getState();
+    const sameSession = () => {
+        const current = useSessionStore.getState();
+        return current.authSource === session.authSource && current.user?.id === session.user?.id;
+    };
+    const mutation = switchMutationQueue.then(async () => {
+        if (transaction && (revision !== storeRevision || transaction.canBind?.() === false)) return;
+        if (!sameSession()) throw new Error("登录状态已变更，请重试");
+        useConfigStore.setState({ keySwitchInFlight: true });
+        try {
+            await switchMediaAPIKey(apiKeyId);
+            if (!sameSession() || (transaction && revision !== storeRevision)) return;
+            if (!transaction) {
+                resetMediaAPIKeyStore();
+                useConfigStore.getState().invalidateSessionCatalog();
+            }
+            await refreshSession();
+        } finally {
+            useConfigStore.setState({ keySwitchInFlight: false });
+        }
+    });
+    switchMutationQueue = mutation.catch(() => undefined);
+    return mutation;
 }
 
 /**
@@ -100,7 +118,8 @@ export async function bindSessionAPIKey(apiKeyId: number): Promise<void> {
  * 文本重试需要在构造尝试序列前拿到 Key 列表，否则 store 未加载时 Key 维度整条失效。
  * 永不抛错：加载失败只影响 Key 维度的重试，调用方按当前会话 Key 照常生成。
  */
-export async function ensureMediaAPIKeysLoaded(): Promise<void> {
+export async function ensureMediaAPIKeysLoaded(retryUnavailable = false): Promise<void> {
+    if (retryUnavailable && useMediaAPIKeyStore.getState().status === "unavailable") useMediaAPIKeyStore.setState({ status: "idle" });
     try {
         await ensureLoaded(useMediaAPIKeyStore.setState, useMediaAPIKeyStore.getState);
     } catch {
@@ -111,12 +130,16 @@ export async function ensureMediaAPIKeysLoaded(): Promise<void> {
 async function ensureLoaded(set: StoreSet, get: StoreGet) {
     if (get().status !== "idle") return loadPromise;
     set({ status: "loading", error: "" });
-    loadPromise = fetchMediaAPIKeys()
+    const pending = fetchMediaAPIKeys()
         .then((keys) => {
+            if (loadPromise !== pending) return;
             set({ keys, currentKeyId: keys.find((key) => key.current)?.id ?? null, status: keys.length ? "ready" : "empty", error: "" });
         })
-        .catch((error) => set({ status: "unavailable", error: errorText(error, "读取 API Key 失败") }));
-    await loadPromise;
+        .catch((error) => {
+            if (loadPromise === pending) set({ status: "unavailable", error: errorText(error, "读取 API Key 失败") });
+        });
+    loadPromise = pending;
+    await pending;
 }
 
 async function switchKey(apiKeyId: number, capability: MediaCapability, manual: boolean, set: StoreSet, get: StoreGet) {
@@ -133,9 +156,7 @@ async function switchKey(apiKeyId: number, capability: MediaCapability, manual: 
     let serverSwitched = false;
     try {
         // Serialize mutation requests so model refresh always observes the final selected key.
-        const mutation = switchMutationQueue.then(() => bindSessionAPIKey(apiKeyId));
-        switchMutationQueue = mutation.catch(() => undefined);
-        await mutation;
+        await bindSessionAPIKey(apiKeyId, {});
         serverSwitched = true;
         if (sequence !== requestSequence) return;
         // 文本目录与图片/视频并行刷新，但失败不参与回滚：文本模型权限由 Sub2API 在调用时校验，
@@ -145,6 +166,7 @@ async function switchKey(apiKeyId: number, capability: MediaCapability, manual: 
         if (sequence !== requestSequence) return;
         useConfigStore.getState().applyMediaModels("image", imageModels);
         useConfigStore.getState().applyMediaModels("video", videoModels);
+        useConfigStore.getState().applyMediaModels("text", [], true);
         void textModelsRefresh.then((textModels) => {
             // 切换已被更新的请求覆盖、或本次切换失败回滚时，不写入旧 Key 的文本目录。
             if (!textModels || sequence !== requestSequence || get().currentKeyId !== apiKeyId) return;
@@ -160,9 +182,9 @@ async function switchKey(apiKeyId: number, capability: MediaCapability, manual: 
     } catch (error) {
         if (sequence !== requestSequence) return;
         if (serverSwitched && !controller.signal.aborted && before.currentKeyId && before.currentKeyId !== apiKeyId) {
-            try { await bindSessionAPIKey(before.currentKeyId); } catch { /* The next request revalidates the server session. */ }
+            try { await bindSessionAPIKey(before.currentKeyId, { canBind: () => sequence === requestSequence }); } catch { /* 下次请求会校验会话。 */ }
         }
-        set({ status: "ready", error: errorText(error, "切换 API Key 失败") });
+        if (sequence === requestSequence) set({ status: "ready", error: errorText(error, "切换 API Key 失败") });
     }
 }
 
@@ -175,10 +197,17 @@ type StoreGet = () => MediaAPIKeyStore;
 
 export function resetMediaAPIKeyStore() {
     loadPromise = null;
-    requestSequence = 0;
-    mediaModelRequestEpoch = 0;
-    switchMutationQueue = Promise.resolve();
+    requestSequence += 1;
+    storeRevision += 1;
+    mediaModelRequestEpoch += 1;
     switchController?.abort();
     switchController = null;
     useMediaAPIKeyStore.setState(initialState);
 }
+
+useSessionStore.subscribe((session, previous) => {
+    if (session.authSource !== previous.authSource || session.user?.id !== previous.user?.id) {
+        resetMediaAPIKeyStore();
+        useConfigStore.getState().invalidateSessionCatalog();
+    }
+});

@@ -195,13 +195,13 @@ type ConfigStore = {
     config: AiConfig;
     webdav: WebdavSyncConfig;
     isConfigOpen: boolean;
-    /** 凭据提示弹窗：登录 / 去创建 Key；null 表示未打开。 */
-    credentialPrompt: "login" | "createKey" | null;
+    credentialPrompt: CredentialPrompt | null;
     /** 会话 Key 绑定是否在途（由 use-media-api-key-store 推入）。在途时就绪判定 fail-open。 */
     keySwitchInFlight: boolean;
     configTab: ConfigTabKey;
     shouldPromptContinue: boolean;
     cookieSessionReady: boolean;
+    cookieSessionCheck: "idle" | "checking" | "error";
     mediaModels: Record<MediaCapability, MediaModel[]>;
     mediaModelStatus: Record<MediaCapability, "idle" | "loading" | "ready" | "error">;
     mediaModelErrors: Record<MediaCapability, string>;
@@ -211,19 +211,21 @@ type ConfigStore = {
     updateWebdavConfig: <K extends keyof WebdavSyncConfig>(key: K, value: WebdavSyncConfig[K]) => void;
     isAiConfigReady: (config: AiConfig, model: string) => boolean;
     setCookieSessionReady: (ready: boolean) => void;
+    setCookieSessionCheck: (check: ConfigStore["cookieSessionCheck"]) => void;
     /**
      * `shouldPromptContinue=true` 时返回实际打开的提示种类：调用方据此决定要不要再补一句
      * 文案（登录提示自身已说明动作，再叠一句「请先完成配置」会与之矛盾）。
      */
     openConfigDialog: (shouldPromptContinue?: boolean, tab?: ConfigTabKey) => MissingKeyPrompt;
-    openCredentialPrompt: (kind: "login" | "createKey") => void;
+    openCredentialPrompt: (kind: CredentialPrompt) => void;
     closeCredentialPrompt: () => void;
     setConfigDialogOpen: (isOpen: boolean) => void;
     clearPromptContinue: () => void;
     clearAPIKeys: () => void;
+    invalidateSessionCatalog: () => void;
     setMediaModelsLoading: (capability: MediaCapability) => void;
     setMediaModelsError: (capability: MediaCapability, error: string, clear?: boolean) => void;
-    applyMediaModels: (capability: MediaCapability, models: MediaModel[]) => void;
+    applyMediaModels: (capability: MediaCapability, models: MediaModel[], preserveSelection?: boolean) => void;
 };
 
 const VIDEO_KEYWORDS = ["seedance", "video", "sora", "veo", "kling", "wan", "hailuo"];
@@ -321,7 +323,8 @@ function hasManualAPIKey(config: AiConfig) {
  * 丢一个渠道配置框给他既看不懂也走不通。
  */
 /** 「用到 Key 却没有可用 Key」时的三种去处。 */
-export type MissingKeyPrompt = "login" | "createKey" | "config";
+export type CredentialPrompt = "login" | "createKey" | "checking" | "retry";
+export type MissingKeyPrompt = CredentialPrompt | "config";
 
 /**
  * 按凭据上下文分诊：
@@ -345,11 +348,12 @@ export const useConfigStore = create<ConfigStore>()(
             config: defaultConfig,
             webdav: defaultWebdavSyncConfig,
             isConfigOpen: false,
-            credentialPrompt: null as "login" | "createKey" | null,
+            credentialPrompt: null,
             keySwitchInFlight: false,
             configTab: "channels",
             shouldPromptContinue: false,
             cookieSessionReady: false,
+            cookieSessionCheck: "idle",
             mediaModels: { image: [], video: [], text: [] },
             mediaModelStatus: { image: "idle", video: "idle", text: "idle" },
             mediaModelErrors: { image: "", video: "", text: "" },
@@ -384,10 +388,13 @@ export const useConfigStore = create<ConfigStore>()(
             isAiConfigReady: (config, model) => {
                 const session = useSessionStore.getState();
                 const settled = session.loaded && !session.loadFailed;
-                const sessionKeyReady = get().cookieSessionReady && (!settled || get().keySwitchInFlight || session.hasApiKey);
+                const capability = model === config.imageModel ? "image" : model === config.videoModel ? "video" : modelCapabilityOf(config, model);
+                const catalog = capability === "image" || capability === "video" ? get().mediaModelStatus[capability] : "idle";
+                const sessionKeyReady = get().cookieSessionReady && catalog !== "loading" && catalog !== "error" && (!settled || get().keySwitchInFlight || session.hasApiKey);
                 return isAiConfigReady(config, model, sessionKeyReady);
             },
             setCookieSessionReady: (cookieSessionReady) => set({ cookieSessionReady }),
+            setCookieSessionCheck: (cookieSessionCheck) => set({ cookieSessionCheck }),
             openConfigDialog: (shouldPromptContinue = false, configTab = "channels") => {
                 // shouldPromptContinue=true 表示「生成流程因缺少配置/Key 被打断」：调用点全部来自
                 // 生成入口（点击生成、模型选择器 onMissingConfig、画布节点生成）。
@@ -396,7 +403,14 @@ export const useConfigStore = create<ConfigStore>()(
                 // shouldPromptContinue=false 是用户的显式意图（顶栏「系统配置」），永远开配置框。
                 if (shouldPromptContinue) {
                     const session = useSessionStore.getState();
-                    const kind = resolveMissingKeyPrompt(hasManualAPIKey(get().config), session.authSource !== null, session.hasApiKey);
+                    const { config, cookieSessionReady, cookieSessionCheck, mediaModelErrors } = get();
+                    const manualKeyPresent = hasManualAPIKey(config);
+                    if (!manualKeyPresent && (cookieSessionCheck !== "idle" || session.loadFailed || (session.hasApiKey && (mediaModelErrors.image || mediaModelErrors.video)))) {
+                        const kind = cookieSessionCheck === "checking" && !mediaModelErrors.image && !mediaModelErrors.video ? "checking" : "retry";
+                        set({ credentialPrompt: kind });
+                        return kind;
+                    }
+                    const kind = !manualKeyPresent && cookieSessionReady && session.authSource ? "createKey" : resolveMissingKeyPrompt(manualKeyPresent, session.authSource !== null, session.hasApiKey);
                     if (kind !== "config") {
                         set({ credentialPrompt: kind });
                         return kind;
@@ -410,6 +424,17 @@ export const useConfigStore = create<ConfigStore>()(
             setConfigDialogOpen: (isConfigOpen) => set({ isConfigOpen }),
             clearPromptContinue: () => set({ shouldPromptContinue: false }),
             clearAPIKeys: () => set((state) => ({ config: { ...state.config, apiKey: "", channels: state.config.channels.map((channel) => ({ ...channel, apiKey: "" })) } })),
+            invalidateSessionCatalog: () => set((state) => {
+                if (state.config.channels[0]?.apiKey.trim()) return { cookieSessionReady: false };
+                return {
+                    cookieSessionReady: false,
+                    config: stripPersistedMediaCatalog(state.config),
+                    mediaModels: { image: [], video: [], text: [] },
+                    mediaModelStatus: { image: "idle", video: "idle", text: "idle" },
+                    mediaModelErrors: { image: "", video: "", text: "" },
+                    mediaModelsRefreshedAt: { image: "", video: "", text: "" },
+                };
+            }),
             setMediaModelsLoading: (capability) => set((state) => ({
                 mediaModelStatus: { ...state.mediaModelStatus, [capability]: "loading" },
                 mediaModelErrors: { ...state.mediaModelErrors, [capability]: "" },
@@ -419,7 +444,7 @@ export const useConfigStore = create<ConfigStore>()(
                 mediaModelStatus: { ...state.mediaModelStatus, [capability]: "error" },
                 mediaModelErrors: { ...state.mediaModelErrors, [capability]: error },
             })),
-            applyMediaModels: (capability, mediaModels) => set((state) => {
+            applyMediaModels: (capability, mediaModels, preserveSelection) => set((state) => {
                 const normalizedMediaModels = uniqueMediaModels(mediaModels);
                 const firstChannel = state.config.channels[0] || createModelChannel({ id: "default", name: i18n.t("config.channels.defaultName") });
                 const options = normalizedMediaModels.map((item) => encodeChannelModel(firstChannel.id, item.model));
@@ -433,7 +458,7 @@ export const useConfigStore = create<ConfigStore>()(
                         ...normalizedMediaModels.map((item) => ({ name: item.model, capability })),
                     ]),
                 }, ...state.config.channels.slice(1)];
-                const selected = options.includes(state.config[modelKey]) ? state.config[modelKey] : options[0] || "";
+                const selected = preserveSelection || options.includes(state.config[modelKey]) ? state.config[modelKey] : options[0] || "";
                 return {
                     config: { ...state.config, channels, models: modelOptionsFromChannels(channels), [modelsKey]: options, [modelKey]: selected },
                     mediaModels: { ...state.mediaModels, [capability]: normalizedMediaModels },
